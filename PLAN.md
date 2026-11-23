@@ -1,124 +1,221 @@
-# BetterBoard — Plan (v1)
+# BetterBoard — Plan
 
-An iOS keyboard that looks like Apple's default keyboard, with Gboard-style
-**hold-for-symbols**: each letter key shows a small symbol in its top-right
-corner; holding the key swaps to that symbol, releasing types it.
+An iOS keyboard that looks like Apple's default keyboard, with Gboard's best
+features on top: **hold for symbols**, touch-aware autocorrect, next-word
+predictions, GIFs, clipboard history, an emoji panel and themes.
 
-Goal for v1: **simple, small, just works.** Advanced options come later.
+v1 (hold-for-symbols, autocorrect, settings) is done. Everything since has
+been adding Gboard features one at a time. This file describes what's built
+now and what's left.
 
 ## Target
-- iPhone 17 Pro Max, iOS 27.2.1 (portrait first, landscape scales proportionally)
-- Minimum deployment target: iOS 17.0 (so any recent Xcode on the build machine works)
-- Visual style: match Apple's iOS 27 keyboard (light + dark), from user screenshots
+- iPhone 17 Pro Max, iOS 27 (portrait first, landscape scales proportionally)
+- Minimum deployment target: iOS 17.0
+- Visual style: match Apple's iOS 27 keyboard (light + dark)
 
-## Build & install (no Mac — everything from Windows, all free)
-1. Code is written on Windows in this folder.
-2. Pushed to a **public** GitHub repo.
-3. **GitHub Actions** (macOS runner, latest stable Xcode) runs XcodeGen, builds
-   unsigned for `iphoneos`, packages `BetterBoard.ipa`, uploads it as an artifact.
-4. `scripts/get-ipa.ps1` downloads the latest `.ipa` into `build/` via `gh`.
-5. User installs with **Sideloadly** (free Apple ID; re-sign every 7 days).
+## Build & install
+Development moved from Windows to a Mac (Nov 2026). Both ways still work.
 
-Windows needs: Git, GitHub CLI (`gh`), Sideloadly, iTunes + iCloud (Apple
-website versions, not Microsoft Store).
+**On the Mac (now the main way)**
+1. `brew install xcodegen` (once), then `xcodegen generate` in the repo
+   (`BetterBoard.xcodeproj` is generated and not committed).
+2. Open `BetterBoard.xcodeproj` in Xcode, or build from the terminal:
+   ```
+   xcodebuild -project BetterBoard.xcodeproj -scheme BetterBoard \
+     -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+     -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+   ```
+3. Try it in the iOS Simulator, or install on the iPhone from Xcode with a
+   free Apple ID (re-install every 7 days).
+
+**Through GitHub Actions (the original Windows way)**
+1. Every push to `main` runs `.github/workflows/build.yml` on a macOS runner:
+   XcodeGen → unsigned `iphoneos` build → `BetterBoard.ipa` artifact.
+   The build fails if the app or keyboard binary is missing.
+2. `scripts/get-ipa.ps1` (Windows) downloads the latest `.ipa` into `build/`.
+3. Install with **Sideloadly** using a free Apple ID.
 
 Free Apple ID limits: 7-day expiry, max 3 sideloaded apps, 10 App IDs/week
-→ keep bundle IDs fixed once chosen.
+→ keep the bundle IDs (`com.leisurp.betterboard`, `.keyboard`) fixed.
 
 ## Dependencies
 - **No third-party code.** Apple frameworks only: UIKit (keyboard), SwiftUI
-  (container app), `UITextChecker` (spelling/autocorrect), `UILexicon`
-  (text replacements).
-- Build tooling: XcodeGen (installed in CI), GitHub Actions.
-- No local Swift compile on Windows — CI is the compiler.
+  (container app), `UITextChecker`, `UILexicon`, AVFoundation (key clicks).
+- Third-party **data** only: word frequencies, sentence statistics and emoji
+  keywords (see [THIRD_PARTY.md](THIRD_PARTY.md)). Rebuilt with the Python
+  scripts in `scripts/`.
+- GIFs come from the **Giphy API**, using the user's own free key.
 
 ## Architecture decisions
-1. **Two targets:** container app (setup instructions + test text field) and
-   keyboard extension (all the logic).
-2. **No Full Access** (`RequestsOpenAccess = false`). No privacy warning.
-   Consequence: no haptics / key click sounds in v1.
-3. **Settings live inside the keyboard** (⚙ in the suggestion bar opens a
-   settings panel in place of the keys). Stored in the extension's own
-   `UserDefaults` → no App Groups, no Full Access, works with a free Apple ID.
-4. **One custom `KeyboardView`** draws keys and handles raw touches
-   (no UIButtons / gesture recognisers). Gaps between keys hit the nearest key.
-5. **Key press state machine:**
+1. **Two targets:** container app (setup guides, test field, theme editor,
+   shortcuts editor) and keyboard extension (all the typing logic).
+2. **Full Access is requested** (`RequestsOpenAccess = true`) but optional.
+   Without it, typing, autocorrect, predictions and the emoji panel all work.
+   With it: key sounds, vibration, GIFs, clipboard history, copy/paste in the
+   edit panel, and receiving themes/shortcuts from the app.
+3. **Settings live inside the keyboard** (⚙ in the top bar opens a settings
+   panel in place of the keys), stored in the extension's own `UserDefaults`.
+4. **No App Groups (free Apple ID), so the app talks to the keyboard over the
+   clipboard.** The app puts data on the clipboard under private pasteboard
+   types; the keyboard checks every second while on screen, saves it and
+   clears the clipboard. Used for:
+   - the Giphy key (`BetterBoard-Giphy-Key:` text prefix)
+   - custom themes (`com.leisurp.betterboard.theme` + `.theme-image`)
+   - shortcuts & personal info (`com.leisurp.betterboard.shortcuts`)
+5. **One custom `KeyboardView`** draws keys and handles raw touches
+   (no UIButtons / gesture recognisers). Gaps between keys hit the nearest key,
+   and the keyboard asks iOS to defer edge gestures so edge taps aren't lost.
+6. **Local text mirror.** The host app's text lags behind during fast typing,
+   so the keyboard keeps its own copy of the text before the cursor and only
+   re-reads the host's copy after a 0.6 s pause. This fixed missed keys.
+7. **Key press state machine:**
    - Touch down → popup shows letter, start hold timer.
-   - Timer fires (default **300 ms**, Gboard's default) → popup shows symbol.
+   - Timer fires (default **300 ms**) → popup shows the symbol, then accents /
+     extra choices; slide along the row to pick one.
    - Touch up → type whatever the popup shows.
-   - Slide before timer → follow finger to new key.
-   - New touch while one is held → commit the held key immediately (fast typing).
-6. **Special keys:** shift (tap = one capital, double-tap = caps lock),
-   backspace (repeat on hold, word-delete after ~2 s), return (label follows
-   `returnKeyType`), 123 / #+= pages (`£ € ¥` on #+=).
-   - **Emoji key** → `advanceToNextInputMode()`; user sets keyboards to
-     BetterBoard + Emoji so it jumps straight to Apple's emoji keyboard.
-   - Globe/mic are drawn by iOS below the keyboard on Face ID iPhones, so the
-     bottom row is **123 · emoji · space · return**.
-7. **Suggestion bar** above the keys: [⚙] typed word · best correction ·
-   completion. Also gives the top-row popups room to draw (extensions can't
-   draw above their own bounds).
-8. **Autocorrect:** `UITextChecker` with `en_AU` (fallback `en_GB`).
-   On space/punctuation, replace a misspelled word with a close guess
-   (edit distance ≤ 2). Backspace right after a correction reverts it and
-   learns the word. `UILexicon` words never get corrected.
-   Also: auto-capitalisation, double-space → ". ".
-9. **Theme** in one file (sizes, radii, colours, fonts); light/dark follows
-   the host app. Symbol hints: small grey, top-right of each key.
+   - New touch while one is held → commit the held key immediately.
+8. **Top bar (Gboard style):** one button opens the toolbar
+   (⚙ settings · GIF · clipboard · edit · emoji); otherwise the bar shows three
+   suggestions. Typing closes the toolbar. Also gives the top-row popups room
+   to draw (extensions can't draw above their own bounds).
+9. **Theme** in one file (`Theme.swift`); light/dark follows the host app.
+
+## Features (built)
+
+### Keys & layout
+- Apple-style letters, 123 and #+= pages; comma key next to 123 (Gboard).
+- **Hold for symbols** with small corner hints. Top row can show **1–0**
+  instead (on by default), with the symbol as a second hold choice.
+- **Hold for accents** (à é ñ ß…), more punctuation on `.`, currencies on `$`.
+- Field-aware layouts: `/` and `.com` (hold for `.com.au`, `.net`…) in web
+  address boxes, `@` in email boxes, a 3×4 **number pad** for number,
+  phone and decimal fields.
+- Shift: tap = one capital, double-tap = caps lock, hold + type.
+- Backspace: repeats on hold; **slide left to delete whole words**, slide
+  back to restore them.
+- **Space-bar slide** moves the cursor.
+- Emoji key opens BetterBoard's emoji panel (or Apple's emoji keyboard).
+- Optional number row, Short / Normal / Tall height.
+
+### Typing
+- **Autocorrect** (`Autocorrect.swift`, `WordModel.swift`): ranks words by
+  *where each key was touched* plus word frequency (~46k words), with Apple's
+  spell checker (`en_AU` → `en_GB`) for Australian spelling. Contractions
+  ("dont" → "don't") from `Lexicon.swift`. Context bonus from the previous word.
+- Backspace right after a correction reverts it and learns the word.
+  Contacts / text replacements (`UILexicon`) are never corrected.
+- **Next-word predictions** and multi-word **phrase suggestions**
+  (`Predictor.swift`, `bigrams.txt`, `phrases.txt`).
+- **Emoji suggestions** for words ("cow" → 🐄).
+- Hold a suggestion to stop it being suggested; learned & removed words list.
+- Offensive words blocked from suggestions (setting).
+- Auto-capitalisation, double-space full stop, optional auto-space after
+  punctuation.
+- **Undo / redo** of what the keyboard typed (cleared when the cursor moves).
+
+### Panels
+- **GIFs** (Giphy): trending, categories, search. A picked GIF is copied to
+  the clipboard for pasting, as Gboard on iPhone does.
+- **Clipboard history:** up to 30 unpinned items plus pinned ones; skips
+  password-manager copies; optional delete after 1 hour. Just-copied text is
+  offered in the suggestion bar for 2 minutes.
+- **Emoji panel** with categories, recents and keyword search.
+- **Edit panel:** arrows, word / line jumps, copy / cut / paste,
+  delete, undo / redo.
+- **Settings panel** (see below) and a learned / removed words panel.
+
+### Look & feel
+- Themes: Default, Light, Dark, Black, Ocean, Forest, Sunset, Lavender, Rose,
+  Mint, and **Custom** (made in the app: your own photo, key, outline, letter
+  and background colours; see-through keys over the photo).
+- Key borders on/off; "reset to the standard look".
+- Key click sound and vibration with volume / strength sliders (iPhone's own
+  key sounds; need Full Access).
+
+### Shortcuts & personal info
+Saved in the app: email, phone, address and custom shortcuts
+("addr" → your address). Offered in the middle of the suggestion bar; saved
+emails show up straight away in email boxes.
 
 ## Symbol map (US `$` on D)
 ```
-Q% W\ E| R= T[ Y] U< I> O{ P}
+Q% W\ E| R= T[ Y] U< I> O{ P}     (or 1–0 with "Numbers on top row")
  A@ S# D$ F_ G& H- J+ K( L)
     Z* X" C' V: B; N! M?
 ```
 
-## Settings (v1)
-| Group  | Setting                              | Default |
-|--------|--------------------------------------|---------|
-| Keys   | Hold for symbols                     | On      |
-|        | Long-press delay (100–1000 ms)       | 300 ms  |
-|        | Show symbol hints                    | On      |
-|        | Popup on key press                   | On      |
-|        | Number row                           | Off     |
-|        | Keyboard height (Short/Normal/Tall)  | Normal  |
-| Typing | Auto-correction                      | On      |
-|        | Auto-capitalisation                  | On      |
-|        | Double-space full stop               | On      |
-|        | Double-tap Shift for caps lock       | On      |
-| Other  | Reset learned words                  | —       |
-
-## Out of scope for v1
-Swipe typing, accents popup, spacebar cursor trackpad, haptics/sounds
-(need Full Access), themes, multiple languages.
+## Settings
+| Group     | Setting                                   | Default |
+|-----------|-------------------------------------------|---------|
+| Keys      | Hold for symbols                          | On      |
+|           | Hold delay (100–1000 ms)                  | 300 ms  |
+|           | Show symbol hints                         | On      |
+|           | Numbers on top row (hold q–p)             | On      |
+|           | Pop-up on key press                       | On      |
+|           | Number row                                | Off     |
+|           | Keyboard height (Short/Normal/Tall)       | Normal  |
+|           | Sound on key press + volume               | Off     |
+|           | Vibrate on key press + strength           | Off     |
+|           | Emoji key opens BetterBoard emoji         | On      |
+| Theme     | Theme picker (incl. Custom)               | Default |
+|           | Key borders                               | On      |
+| Typing    | Auto-correction                           | On      |
+|           | Show suggestions                          | On      |
+|           | Next-word suggestions                     | On      |
+|           | Phrase suggestions                        | On      |
+|           | Emoji suggestions                         | On      |
+|           | Suggest copied text                       | On      |
+|           | Block offensive words                     | On      |
+|           | Learn new words                           | On      |
+|           | Auto-capitalisation                       | On      |
+|           | Double-space full stop                    | On      |
+|           | Auto-space after punctuation              | Off     |
+|           | Double-tap Shift for caps lock            | On      |
+| Clipboard | Delete items after 1 hour                 | Off     |
+| Words     | Learned & removed words                   | —       |
+| Other     | Reset learned words                       | —       |
 
 ## Project layout
 ```
 BetterBoard/
-  project.yml                     XcodeGen config
-  .github/workflows/build.yml     CI → BetterBoard.ipa
-  App/BetterBoardApp.swift        setup screen + test field
+  project.yml                      XcodeGen config
+  .github/workflows/build.yml      CI → BetterBoard.ipa
+  App/
+    BetterBoardApp.swift           setup screen, test field, GIF + clipboard guides
+    ThemeEditorView.swift          custom theme editor (photo, colours)
+    ShortcutsView.swift            shortcuts & personal info editor
   Keyboard/
-    KeyboardViewController.swift  entry point, text insertion
-    KeyboardView.swift            key drawing, touches, hold timer
-    KeyPopup.swift                popup balloon
-    Layout.swift                  rows, symbol map, 123/#+= pages
-    Theme.swift                   sizes, colours, light/dark
-    Autocorrect.swift             UITextChecker + suggestion logic
-    Settings.swift                settings model + in-keyboard panel
-    Info.plist                    extension config (Full Access off)
-  scripts/get-ipa.ps1             download latest .ipa to build/
+    KeyboardViewController.swift   entry point: text logic, mirror, undo, panels
+    KeyboardView.swift             key layout, touches, hold timer, slides
+    KeyView.swift                  one key
+    KeyPopup.swift                 popup balloon + accent choices
+    Layout.swift                   rows, symbol map, accents, field layouts
+    Theme.swift / CustomTheme.swift  built-in themes / theme from the app
+    SuggestionBar.swift            top bar: toolbar + three suggestions
+    Autocorrect.swift              decides corrections and suggestions
+    WordModel.swift                touch + frequency word ranking
+    Predictor.swift                next words, phrases, emoji for words
+    Lexicon.swift                  contractions, blocked words
+    Settings.swift / SettingsPanel.swift  settings model / in-keyboard panel
+    WordsPanel.swift               learned & removed words
+    EditPanel.swift                cursor / copy / paste / undo panel
+    KeyFeedback.swift              click sound + vibration
+    Shortcuts.swift                shortcuts from the app
+    Clipboard/                     clipboard history store + panel
+    Emoji/                         emoji panel, search strip, recents
+    Gif/                           Giphy client + panel
+    Resources/                     words, bigrams, phrases, emoji data
+  Support/                         Info.plists (app + keyboard)
+  scripts/
+    build_data.py                  words.txt + bigrams.txt
+    build_phrases.py               phrases.txt
+    build_emoji_list.py            emoji_list.txt
+    get-ipa.ps1                    (Windows) download latest .ipa
 ```
 
-## Build order
-1. Skeleton: letters, space, backspace, return, emoji key — installed and typing.
-2. Apple look: sizes, colours, popup, dark mode.
-3. Hold-for-symbols: hints, hold swap, multi-touch.
-4. 123 / #+= pages.
-5. Autocorrect + suggestion bar.
-6. Settings panel.
-7. Polish: caps lock, double-space, backspace repeat.
-
-## Still needed from user
-- Screenshots of Apple's keyboard on iOS 27 (light + dark)
-- GitHub account
+## Not done yet / ideas
+- Swipe (glide) typing
+- More languages (English only now)
+- Proper landscape layout (currently scaled portrait)
+- Replace deprecated `contentEdgeInsets` in `SuggestionBar.swift`
+- Tests: none yet. Autocorrect and the text mirror would benefit most.
