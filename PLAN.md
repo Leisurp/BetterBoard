@@ -65,20 +65,23 @@ Free Apple ID limits: 7-day expiry, max 3 sideloaded apps, 10 App IDs/week
 5. **One custom `KeyboardView`** draws keys and handles raw touches
    (no UIButtons / gesture recognisers). Gaps between keys hit the nearest key,
    and the keyboard asks iOS to defer edge gestures so edge taps aren't lost.
-6. **Local text mirror.** The host app's text lags behind during fast typing,
+6. **Typing session.** All text logic lives in `TypingSession`, which reaches the
+   app only through the `TextField` seam (iOS's proxy on the phone, an in-memory
+   text box in `scripts/typing-tests`). See [GLOSSARY.md](GLOSSARY.md).
+7. **Local text mirror.** The host app's text lags behind during fast typing,
    so the keyboard keeps its own copy of the text before the cursor and only
    re-reads the host's copy after a 0.6 s pause. This fixed missed keys.
-7. **Key press state machine:**
+8. **Key press state machine:**
    - Touch down → popup shows letter, start hold timer.
    - Timer fires (default **300 ms**) → popup shows the symbol, then accents /
      extra choices; slide along the row to pick one.
    - Touch up → type whatever the popup shows.
    - New touch while one is held → commit the held key immediately.
-8. **Top bar (Gboard style):** one button opens the toolbar
+9. **Top bar (Gboard style):** one button opens the toolbar
    (⚙ settings · GIF · clipboard · edit · emoji); otherwise the bar shows three
    suggestions. Typing closes the toolbar. Also gives the top-row popups room
    to draw (extensions can't draw above their own bounds).
-9. **Theme** in one file (`Theme.swift`); light/dark follows the host app.
+10. **Theme** in one file (`Theme.swift`); light/dark follows the host app.
 
 ## Features (built)
 
@@ -202,7 +205,9 @@ BetterBoard/
     ThemeEditorView.swift          custom theme editor (photo, colours)
     ShortcutsView.swift            shortcuts & personal info editor
   Keyboard/
-    KeyboardViewController.swift   entry point: text logic, mirror, undo, panels
+    KeyboardViewController.swift   entry point: views, panels, Shift, suggestion bar
+    TypingSession.swift            what happens to the text: mirror, undo, corrections,
+                                   automatic space, capitals, suggestion slots
     KeyboardView.swift             key layout, touches, hold timer, slides
     KeyView.swift                  one key
     KeyPopup.swift                 popup balloon + accent choices
@@ -227,6 +232,7 @@ BetterBoard/
     build_data.py                  words.txt + bigrams.txt
     build_phrases.py               phrases.txt
     build_emoji_list.py            emoji_list.txt
+    typing-tests/                  typing session tests (run.sh, in the Simulator)
     autocorrect-bench/             accuracy + speed test (run.sh); apple.swift runs macOS's autocorrect on the same cases
     get-ipa.ps1                    (Windows) download latest .ipa
 ```
@@ -237,4 +243,3 @@ BetterBoard/
 - Proper landscape layout (currently scaled portrait)
 - Replace deprecated `contentEdgeInsets` in `SuggestionBar.swift`
 - Context beyond one previous word (the next-word data keeps 6 options per word)
-- Tests for the text mirror (autocorrect has `scripts/autocorrect-bench`)
