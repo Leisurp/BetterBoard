@@ -69,7 +69,7 @@ struct ContentView: View {
                     Text("Slide left or right on the space bar to move the cursor. Slide left from the delete key to delete whole words, and slide back to bring them back.")
                     Text("Hold e, a, o and other letters for accents, or hold . for more punctuation. Slide along the row to pick one.")
                     Text("Hold a suggestion to stop it being suggested.")
-                    Text("The buttons at the top left of the keyboard are settings ⚙ (themes, sounds and more), GIFs, clipboard history and text editing.")
+                    Text("Tap the round button at the top left of the keyboard for settings ⚙ (themes, sounds and more), GIFs, clipboard history, text editing, emoji, and a button that puts the keyboard away.")
                 }
             }
             .navigationTitle("BetterBoard")

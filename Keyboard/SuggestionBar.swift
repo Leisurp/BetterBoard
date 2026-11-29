@@ -35,6 +35,8 @@ protocol SuggestionBarDelegate: AnyObject {
     func suggestionBarDidTapClipboard(_ bar: SuggestionBar)
     func suggestionBarDidTapEdit(_ bar: SuggestionBar)
     func suggestionBarDidTapEmoji(_ bar: SuggestionBar)
+    /// Put the keyboard away.
+    func suggestionBarDidTapHideKeyboard(_ bar: SuggestionBar)
     /// Held a suggestion and chose Remove: stop suggesting it.
     func suggestionBar(_ bar: SuggestionBar, didRemove suggestion: Suggestion)
     /// Tapped the Paste button.
@@ -42,7 +44,7 @@ protocol SuggestionBarDelegate: AnyObject {
 }
 
 /// The strip above the keys, laid out like Gboard: a round button on the left
-/// that opens the toolbar (settings, GIF, clipboard, edit, emoji), then three
+/// that opens the toolbar (settings, GIF, clipboard, edit, emoji, hide keyboard), then three
 /// suggestion slots. Typing closes the toolbar again.
 final class SuggestionBar: UIView {
     weak var delegate: SuggestionBarDelegate?
@@ -63,6 +65,7 @@ final class SuggestionBar: UIView {
     private let clipboardButton = UIButton(type: .system)
     private let editButton = UIButton(type: .system)
     private let emojiButton = UIButton(type: .system)
+    private let hideButton = UIButton(type: .system)
     /// The toolbar is showing instead of the suggestions.
     private(set) var isExpanded = false
     /// "Stop suggesting …?" strip shown after holding a suggestion.
@@ -112,6 +115,7 @@ final class SuggestionBar: UIView {
         tool(clipboardButton, "list.clipboard") { $0.delegate?.suggestionBarDidTapClipboard($0) }
         tool(editButton, "character.cursor.ibeam") { $0.delegate?.suggestionBarDidTapEdit($0) }
         tool(emojiButton, "face.smiling") { $0.delegate?.suggestionBarDidTapEmoji($0) }
+        tool(hideButton, "keyboard.chevron.compact.down") { $0.delegate?.suggestionBarDidTapHideKeyboard($0) }
         // "GIF" in a little rounded box, centred in its button.
         gifBadge.text = "GIF"
         gifBadge.font = .systemFont(ofSize: 11, weight: .heavy)
@@ -289,7 +293,7 @@ final class SuggestionBar: UIView {
         pasteButton = paste
         applySlotVisibility()
         setNeedsLayout()
-        for button in [gearButton, clipboardButton, editButton, emojiButton] {
+        for button in [gearButton, clipboardButton, editButton, emojiButton, hideButton] {
             button.tintColor = theme.labelColor.withAlphaComponent(0.75)
         }
         expandButton.tintColor = theme.labelColor.withAlphaComponent(0.8)

@@ -1103,6 +1103,10 @@ extension KeyboardViewController: SuggestionBarDelegate {
         showEmojiPanel()
     }
 
+    func suggestionBarDidTapHideKeyboard(_ bar: SuggestionBar) {
+        dismissKeyboard()
+    }
+
     func suggestionBar(_ bar: SuggestionBar, didPaste text: String) {
         insertPasted(text)
     }
