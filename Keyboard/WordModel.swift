@@ -72,12 +72,35 @@ final class WordModel {
 
     // MARK: Tuning
 
+    /// How much a word being common counts against how far it is from what was typed.
+    /// At 1 common words win far too often ("plice" → "like").
+    static var frequencyWeight: Float = 0.8
+    /// Log of all the counts in the word list, to turn a count into a probability.
+    private(set) var logTotal: Float = 20
+
     /// 1 / (2σ²) with σ ≈ 0.5 keys: a tap one key away from a letter costs ~2.
     private let spatialWeight: Float = 2.0
     private let maxSubstitution: Float = 7.0
     private let extraTapCost: Float = 3.5
     private let doubleTapCost: Float = 1.5
-    private let missedKeyCost: Float = 4.0
+    static var missedKeyCost: Float = 2.6
+    static var firstLetterExtra: Float = 2
+    /// The most it can cost to swap letters that sound alike ("seperate", "lisense").
+    static var soundAlikeCost: Float = 3.6
+
+    /// Letters people mix up when they don't know a spelling (index: typed * 26 + meant).
+    private static let soundAlike: [Bool] = {
+        var table = [Bool](repeating: false, count: 26 * 26)
+        func pair(_ a: Character, _ b: Character) {
+            let x = Int(a.asciiValue! - 97), y = Int(b.asciiValue! - 97)
+            table[x * 26 + y] = true
+            table[y * 26 + x] = true
+        }
+        let vowels = Array("aeiou")
+        for a in vowels { for b in vowels where a != b { pair(a, b) } }
+        for (a, b) in [("c", "s"), ("c", "k"), ("s", "z"), ("g", "j"), ("i", "y"), ("e", "y")] as [(Character, Character)] { pair(a, b) }
+        return table
+    }()
     private let missedDoubleLetterCost: Float = 1.5
     private let swapCost: Float = 1.5
 
@@ -167,6 +190,7 @@ final class WordModel {
         byLength = s.byLength
         byFrequency = s.byFrequency
         exact = s.exact
+        logTotal = Float(log(s.logFreqs.reduce(0.0) { $0 + exp(Double($1)) }))
         isReady = true
     }
 
@@ -231,12 +255,18 @@ final class WordModel {
         return (exact[key] ?? []).map { candidate(index: $0, cost: 0) }
     }
 
+    /// The most common word spelled with exactly these letters.
+    func word(spelled letters: ArraySlice<UInt8>) -> Candidate? {
+        let key = String(decoding: letters.map { $0 + 97 }, as: UTF8.self)
+        return (exact[key] ?? []).map { candidate(index: $0, cost: 0) }.max { $0.logFreq < $1.logFreq }
+    }
+
     private func candidate(index: Int32, cost: Float) -> Candidate {
         let i = Int(index)
         return Candidate(index: index,
                          display: displays[i],
                          cost: cost,
-                         score: cost - logFreqs[i],
+                         score: cost - Self.frequencyWeight * logFreqs[i],
                          logFreq: logFreqs[i],
                          suggestOnly: flags[i] & Self.flagSuggestOnly != 0,
                          blocked: flags[i] & Self.flagBlocked != 0,
@@ -281,13 +311,19 @@ final class WordModel {
             for c in 0..<26 {
                 let dx = input.x[i] - Self.keyX[c]
                 let dy = input.y[i] - Self.keyY[c]
-                spatial[i * 26 + c] = min(spatialWeight * (dx * dx + dy * dy), maxSubstitution)
+                var cost = min(spatialWeight * (dx * dx + dy * dy), maxSubstitution)
+                // Not on the first letter, which people rarely get wrong.
+                if i > 0, n >= 5, Self.soundAlike[Int(input.letters[i]) * 26 + c] { cost = min(cost, Self.soundAlikeCost) }
+                spatial[i * 26 + c] = cost
             }
         }
         var deleteCost = [Float](repeating: extraTapCost, count: n)
         for i in 1..<max(n, 1) where input.letters[i] == input.letters[i - 1] {
             deleteCost[i] = doubleTapCost
         }
+
+        // The first letter is rarely a stray ("ithink" isn't "think").
+        deleteCost[0] += Self.firstLetterExtra
 
         let costLimit = min(4.0 + 1.5 * Float(n), 14.0)
         let width = Self.maxLength + 3
@@ -306,7 +342,7 @@ final class WordModel {
                                                            sp: sp, deleteCost: deleteCost,
                                                            rows: r, width: width, limit: costLimit)
                             else { continue }
-                            let score = cost - logFreqs[i]
+                            let score = cost - Self.frequencyWeight * logFreqs[i]
                             if best.count < keep || score < best[best.count - 1].score {
                                 let at = best.firstIndex { score < $0.score } ?? best.count
                                 best.insert((index, cost, score), at: at)
@@ -330,7 +366,7 @@ final class WordModel {
         // Row layout: r[(row % 3) * width + j]
         @inline(__always) func word(_ j: Int) -> Int { Int(all[start + j]) }
         func insertCost(_ j: Int) -> Float {
-            (j > 0 && all[start + j] == all[start + j - 1]) ? missedDoubleLetterCost : missedKeyCost
+            (j > 0 && all[start + j] == all[start + j - 1]) ? missedDoubleLetterCost : Self.missedKeyCost
         }
 
         // Row 0

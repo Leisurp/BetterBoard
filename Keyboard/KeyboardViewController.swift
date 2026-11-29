@@ -22,8 +22,11 @@ final class KeyboardViewController: UIInputViewController {
     private let feedback = KeyFeedback()
     /// Cached: reading hasFullAccess on every key press isn't free.
     private var fullAccess = false
-    /// Text copied in the last little while, offered in the suggestion bar (Gboard).
-    private var recentCopy: (text: String, date: Date)?
+    /// Something copied in the last little while, offered in the suggestion bar (Gboard).
+    /// `text` is nil until it's read: it shows as a Paste button instead of a preview.
+    private var recentCopy: (text: String?, date: Date)?
+    /// The clipboard change already offered as a Paste button.
+    private var offeredChange = -1
     private let recentCopyLifetime: TimeInterval = 120
 
     // GIFs and clipboard history (need Full Access).
@@ -50,8 +53,24 @@ final class KeyboardViewController: UIInputViewController {
         let original: String
         let corrected: String
         let boundary: String
+        /// Other words that were in the running, offered in the bar afterwards.
+        let alternatives: [String]
+        /// Its capital letter may only be there because it starts a sentence.
+        let startsSentence: Bool
     }
     private var lastCorrection: Correction?
+    /// Recent autocorrections, newest last, so going back to one can offer what was typed.
+    private var pastCorrections: [Correction] = []
+    /// The last thing you did was delete or move the cursor, not type.
+    private var wentBack = false
+
+    /// The space before the cursor was added by the keyboard (after a picked
+    /// suggestion), so punctuation typed next replaces it: "word " + "." → "word.".
+    private var spaceIsAutomatic = false
+
+    private func clearAutomaticSpace() {
+        spaceIsAutomatic = false
+    }
 
     private var proxy: UITextDocumentProxy { textDocumentProxy }
 
@@ -76,6 +95,7 @@ final class KeyboardViewController: UIInputViewController {
             // (cursor moved, text changed by the app) wipes the undo history.
             if !(mirror.hasSuffix(fresh) || fresh.hasSuffix(mirror)) {
                 clearEditHistory()
+                clearAutomaticSpace()
             }
             mirror = fresh
             wordOffsets.removeAll() // cursor moved or text changed: touch history no longer applies
@@ -158,7 +178,9 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    /// Every edit clears the automatic-space state; callers set it again afterwards.
     private func insert(_ text: String) {
+        clearAutomaticSpace()
         proxy.insertText(text)
         recordInsert(text)
         mirror += text
@@ -169,6 +191,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func deleteBackward(_ count: Int = 1) {
+        clearAutomaticSpace()
         if recordingEdits, count > 0 {
             // Remember what's deleted so it can be undone (if we know what it was).
             if mirror.count >= count {
@@ -242,6 +265,8 @@ final class KeyboardViewController: UIInputViewController {
         heightConstraint = height
 
         autocorrector.loadLexicon(from: self)
+        // Apple's dictionary is slow the first time, which would delay the first letters.
+        DispatchQueue.main.async { [weak self] in self?.autocorrector.warmUp() }
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: KeyboardViewController, _: UITraitCollection) in
             controller.updateAppearance()
@@ -421,13 +446,68 @@ final class KeyboardViewController: UIInputViewController {
     private func applyAutocorrect(boundary: String) {
         let word = currentWord()
         guard !word.isEmpty, fieldAllowsCorrection else { return }
-        guard let fixed = analysis()?.correction, fixed != word else {
-            autocorrector.noteCommitted(word)
+        let startsSentence = previousWord() == Predictor.sentenceStart
+        guard let result = analysis(), let fixed = result.correction, fixed != word else {
+            if !wordIsInsideToken(), !cursorIsInsideWord() {
+                autocorrector.noteCommitted(learnableForm(word, startsSentence: startsSentence))
+            }
             return
         }
+        let alternatives = result.suggestions.compactMap { $0 }
+            .filter { !$0.isEmoji && !$0.isTypedWord && $0.text != fixed && $0.text != word }
+            .map(\.text)
         deleteBackward(word.count)
         insert(fixed)
-        lastCorrection = Correction(original: word, corrected: fixed, boundary: boundary)
+        lastCorrection = Correction(original: word, corrected: fixed, boundary: boundary,
+                                    alternatives: alternatives, startsSentence: startsSentence)
+        pastCorrections.append(lastCorrection!)
+        if pastCorrections.count > 30 { pastCorrections.removeFirst() }
+    }
+
+    /// Typing in the middle of a word: what's before the cursor isn't a whole word, so
+    /// it mustn't be corrected or learned.
+    private func cursorIsInsideWord() -> Bool {
+        proxy.documentContextAfterInput?.first?.isLetter ?? false
+    }
+
+    /// "Doomscroll" at the start of a sentence is learned as "doomscroll".
+    private func learnableForm(_ word: String, startsSentence: Bool) -> String {
+        startsSentence && word.dropFirst().allSatisfy({ !$0.isUppercase }) ? word.lowercased() : word
+    }
+
+    /// You chose what you typed over the correction: learn it and leave it alone from now on.
+    private func keepOriginal(_ correction: Correction) {
+        cachedAnalysis = nil
+        autocorrector.learn(learnableForm(correction.original, startsSentence: correction.startsSentence))
+        autocorrector.rejectCorrection(of: correction.original)
+        pastCorrections.removeAll { $0.original.lowercased() == correction.original.lowercased() }
+    }
+
+    /// An earlier autocorrection the cursor is now at the end of, after going back to it.
+    private func correctionAtCursor() -> Correction? {
+        guard wentBack else { return nil }
+        return pastCorrections.last { past in
+            guard mirror.hasSuffix(past.corrected) else { return false }
+            return !(mirror.dropLast(past.corrected.count).last?.isLetter ?? false)
+        }
+    }
+
+    /// The word is the end of something that isn't a plain word: an email
+    /// ("me@gmail"), a web address or path ("bbc.co", "a/b"), a hashtag, "e.g", "x2b"…
+    /// Those are never corrected or learned. Hyphenated words, and words after a
+    /// missed space ("hi,teh") or an ellipsis ("well...teh"), still are.
+    private func wordIsInsideToken() -> Bool {
+        let token = currentToken()
+        let word = currentWord()
+        guard token.count > word.count else { return false }
+        let before = Array(token.dropLast(word.count))
+        return before.indices.contains { i in
+            let ch = before[i]
+            if ch.isNumber || "@#/\\_".contains(ch) { return true }
+            // A single dot straight after a letter: "bbc." but not "well...".
+            return ch == "." && i > 0 && before[i - 1].isLetter
+                && !(i + 1 < before.count && before[i + 1] == ".")
+        }
     }
 
     // MARK: Touch positions for the current word
@@ -532,7 +612,7 @@ final class KeyboardViewController: UIInputViewController {
     private func analysis() -> Autocorrector.Analysis? {
         let word = currentWord()
         guard !word.isEmpty, fieldAllowsCorrection else { return nil }
-        let autoApply = autoApplyCorrections
+        let autoApply = autoApplyCorrections && !wordIsInsideToken() && !cursorIsInsideWord()
         let previous = previousWord()
         let showEmoji = settings.emojiSuggestions
         let key = "\(word)|\(wordOffsets.count)|\(autoApply)|\(previous)|\(showEmoji)"
@@ -562,6 +642,19 @@ final class KeyboardViewController: UIInputViewController {
             suggestionBar.setSuggestions([])
             return
         }
+        // Just autocorrected: offer what you typed (in the middle) and the other
+        // candidates, until the next key. Picking one keeps the space or "." after it.
+        // Not after Return: it may have sent a message, and swapping would send another.
+        if let correction = validLastCorrection(), correction.boundary != "\n" {
+            var others = correction.alternatives.makeIterator()
+            suggestionBar.setSuggestions([
+                others.next().map { Suggestion(text: $0, replacesCorrection: true) },
+                Suggestion(text: correction.original, isTypedWord: true,
+                           label: "“\(correction.original)”", replacesCorrection: true),
+                others.next().map { Suggestion(text: $0, replacesCorrection: true) },
+            ])
+            return
+        }
         var slots: [Suggestion?]
         let atWordStart = mirror.isEmpty || mirror.last?.isWhitespace == true
         if let analysis = analysis() {
@@ -578,6 +671,12 @@ final class KeyboardViewController: UIInputViewController {
         }
         while slots.count < 3 { slots.append(nil) }
 
+        // Back at a word that was autocorrected: offer what you typed.
+        if let past = correctionAtCursor() {
+            slots[0] = Suggestion(text: past.original, label: "“\(past.original)”",
+                                  replaceCount: past.corrected.count, restoresOriginal: true)
+        }
+
         // Your saved email / phone / address / shortcuts, in the middle.
         let token = currentToken()
         let emailField = keyboardView.field == .email
@@ -591,15 +690,26 @@ final class KeyboardViewController: UIInputViewController {
 
         // Just-copied text, on the left, until it's used or gets old (Gboard).
         if settings.pasteSuggestion, atWordStart, let copy = recentCopy {
-            if Date().timeIntervalSince(copy.date) < recentCopyLifetime, !mirror.hasSuffix(copy.text) {
-                let preview = copy.text.replacingOccurrences(of: "\n", with: " ")
-                slots[0] = Suggestion(text: copy.text, label: "📋 " + String(preview.prefix(24)),
-                                      replaceCount: 0, addsSpace: false, isPaste: true)
+            if Date().timeIntervalSince(copy.date) < recentCopyLifetime, !mirror.hasSuffix(copy.text ?? "\u{0}") {
+                if let text = copy.text {
+                    let preview = text.replacingOccurrences(of: "\n", with: " ")
+                    slots[0] = Suggestion(text: text, label: "📋 " + String(preview.prefix(24)),
+                                          replaceCount: 0, addsSpace: false, isPaste: true)
+                } else {
+                    slots[0] = Suggestion(text: "", replaceCount: 0, addsSpace: false, isPaste: true)
+                }
             } else {
                 recentCopy = nil
             }
         }
         suggestionBar.setSuggestions(slots)
+    }
+
+    /// The last autocorrection, if the text still ends with it (nothing typed since).
+    private func validLastCorrection() -> Correction? {
+        guard let correction = lastCorrection,
+              mirror.hasSuffix(correction.corrected + correction.boundary) else { return nil }
+        return correction
     }
 
     /// Everything typed since the last space (for emails, shortcuts…).
@@ -681,9 +791,20 @@ extension KeyboardViewController: KeyboardViewDelegate {
         resyncMirrorIfIdle()
         lastKeyWasSpace = false
         lastCorrection = nil
+        wentBack = false
         var text = text
         let isLetter = text.count == 1 && (text.first?.isLetter ?? false)
         let isApostrophe = text == "'" || text == "\u{2019}"
+
+        // Punctuation straight after a picked suggestion replaces the space the
+        // keyboard added. No space goes after it, so "...", "?!" and "google.com" work.
+        if spaceIsAutomatic, mirror.hasSuffix(" "), Self.attachingPunctuation.contains(text) {
+            deleteBackward()
+            insert(text)
+            resetWordOffsets()
+            afterInsert()
+            return
+        }
         // Auto-space after punctuation: "Hi.how" becomes "Hi. How".
         if isLetter, settings.autoSpace, fieldAllowsCorrection, let last = mirror.last,
            [".", ",", "!", "?", ":", ";"].contains(last),
@@ -710,9 +831,20 @@ extension KeyboardViewController: KeyboardViewDelegate {
         afterInsert()
     }
 
+    /// Punctuation that sits right after a word.
+    private static let attachingPunctuation: Set<String> = [".", ",", "!", "?", ":", ";"]
+
     func keyboardViewDidTapSpace(_ keyboard: KeyboardView) {
         if handleGifSearchKey(.space) { return }
         resyncMirrorIfIdle()
+
+        wentBack = false
+        // Picking a suggestion already typed the space.
+        if spaceIsAutomatic, mirror.hasSuffix(" ") {
+            spaceIsAutomatic = false
+            lastKeyWasSpace = true
+            return
+        }
 
         // Double-space full stop.
         if settings.doubleSpacePeriod, lastKeyWasSpace, mirror.hasSuffix(" ") {
@@ -743,6 +875,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
         resyncMirrorIfIdle()
         lastKeyWasSpace = false
         lastCorrection = nil
+        wentBack = false
         applyAutocorrect(boundary: "\n")
         insert("\n")
         resetWordOffsets()
@@ -754,15 +887,16 @@ extension KeyboardViewController: KeyboardViewDelegate {
         suggestionBar.setExpanded(false)
         resyncMirrorIfIdle()
         lastKeyWasSpace = false
+        wentBack = true
 
         // Backspace straight after an autocorrection restores what you typed.
-        if !backspaceWholeWord, let correction = lastCorrection,
-           mirror.hasSuffix(correction.corrected + correction.boundary) {
+        if !backspaceWholeWord, let correction = validLastCorrection() {
             deleteBackward(correction.corrected.count + correction.boundary.count)
             insert(correction.original)
             resetWordOffsets()
-            // Gboard-style: undoing a correction teaches the keyboard your word.
-            autocorrector.learn(correction.original)
+            // Gboard-style: undoing a correction teaches the keyboard your word,
+            // and it won't be corrected again when you retype the space or ".".
+            keepOriginal(correction)
             lastCorrection = nil
             updateAutoShift()
             scheduleSuggestions()
@@ -812,6 +946,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
     /// step over each character (emoji, accented letters) as one.
     private func moveCursor(by offset: Int) {
         clearEditHistory()
+        clearAutomaticSpace()
         for _ in 0..<abs(offset) {
             if offset < 0 {
                 guard let ch = (proxy.documentContextBeforeInput ?? "").last else { break }
@@ -829,6 +964,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
     private func moveCursor(utf16 offset: Int) {
         guard offset != 0 else { return }
         clearEditHistory()
+        clearAutomaticSpace()
         proxy.adjustTextPosition(byCharacterOffset: offset)
         lastEditTime = 0
     }
@@ -837,6 +973,7 @@ extension KeyboardViewController: KeyboardViewDelegate {
         guard gifQuery == nil else { return }
         resyncMirror()
         lastEditTime = 0
+        wentBack = true
         updateAutoShift()
         scheduleSuggestions()
     }
@@ -904,9 +1041,31 @@ extension KeyboardViewController: KeyboardViewDelegate {
 extension KeyboardViewController: SuggestionBarDelegate {
     func suggestionBar(_ bar: SuggestionBar, didPick suggestion: Suggestion) {
         resyncMirrorIfIdle()
+
+        // Swapping an autocorrection: keep the space / "." / "," that was typed after it.
+        if suggestion.replacesCorrection {
+            guard let correction = validLastCorrection() else {
+                lastCorrection = nil
+                refreshSuggestions()
+                return
+            }
+            deleteBackward(correction.corrected.count + correction.boundary.count)
+            insert(suggestion.text + correction.boundary)
+            if suggestion.text == correction.original { keepOriginal(correction) }
+            resetWordOffsets()
+            lastCorrection = nil
+            lastKeyWasSpace = false
+            afterInsert()
+            return
+        }
+
+        if suggestion.restoresOriginal, let past = correctionAtCursor() { keepOriginal(past) }
+        wentBack = false
         let word = currentWord()
         if suggestion.isTypedWord {
-            autocorrector.learn(word)
+            // Kept in spite of a correction: don't try to correct it next time either.
+            if analysis()?.correction != nil { autocorrector.rejectCorrection(of: word) }
+            autocorrector.learn(learnableForm(word, startsSentence: previousWord() == Predictor.sentenceStart))
         } else {
             // Words and emoji replace what's being typed (Gboard); predictions and
             // emoji offered after a space are simply added.
@@ -914,7 +1073,10 @@ extension KeyboardViewController: SuggestionBarDelegate {
             insert(suggestion.text)
         }
         if suggestion.isPaste { recentCopy = nil }
-        if suggestion.addsSpace { insert(" ") }
+        if suggestion.addsSpace {
+            insert(" ")
+            spaceIsAutomatic = true
+        }
         resetWordOffsets()
         lastKeyWasSpace = suggestion.addsSpace
         lastCorrection = nil
@@ -939,6 +1101,23 @@ extension KeyboardViewController: SuggestionBarDelegate {
 
     func suggestionBarDidTapEmoji(_ bar: SuggestionBar) {
         showEmojiPanel()
+    }
+
+    func suggestionBar(_ bar: SuggestionBar, didPaste text: String) {
+        insertPasted(text)
+    }
+
+    /// Text from a Paste button: type it and keep it in the history.
+    private func insertPasted(_ text: String) {
+        resyncMirrorIfIdle()
+        clipboard.accept(text)
+        clipboardPanel?.reload()
+        recentCopy = nil
+        insert(text)
+        resetWordOffsets()
+        lastCorrection = nil
+        lastKeyWasSpace = false
+        afterInsert()
     }
 
     func suggestionBar(_ bar: SuggestionBar, didRemove suggestion: Suggestion) {
@@ -995,6 +1174,22 @@ extension KeyboardViewController: GifPanelDelegate, ClipboardPanelDelegate {
         }
         if ShortcutStore.receive(from: .general) {
             scheduleSuggestions()
+        }
+        if let key = clipboard.takeGiphyKey() {
+            settings.giphyKey = key
+            if gifPanel != nil { loadGifs(query: lastGifQuery) }
+        }
+        guard settings.clipboardAutoSave else {
+            // Only notice that something was copied (iOS doesn't ask about that) and
+            // offer a Paste button; the text is read when you tap it.
+            let change = clipboard.currentChangeCount
+            if change != offeredChange, clipboard.hasNewCopy() {
+                offeredChange = change
+                recentCopy = (nil, Date())
+                scheduleSuggestions()
+                clipboardPanel?.reload()
+            }
+            return
         }
         let result = clipboard.capture()
         if result.changed, let text = clipboard.items.first?.text {
@@ -1198,6 +1393,11 @@ extension KeyboardViewController: GifPanelDelegate, ClipboardPanelDelegate {
 
     func clipboardPanelOpenSetup(_ panel: ClipboardPanel) {
         openApp("betterboard://setup/clipboard")
+    }
+
+    func clipboardPanel(_ panel: ClipboardPanel, didPaste text: String) {
+        insertPasted(text)
+        dismissPanels()
     }
 
     func clipboardPanel(_ panel: ClipboardPanel, didPick text: String) {

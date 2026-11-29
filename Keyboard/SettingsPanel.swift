@@ -118,6 +118,8 @@ final class SettingsPanel: UIView {
         addToggle("Double-tap Shift for caps lock", \.capsLock)
 
         addSection("CLIPBOARD")
+        addToggle("Save everything I copy automatically", \.clipboardAutoSave)
+        addNote("Off: BetterBoard only reads what you copied when you tap Paste, so iOS doesn't keep asking \"Allow Paste?\". Turn it on only after choosing Allow in Settings › Apps › BetterBoard › Paste from Other Apps.")
         addToggle("Delete clipboard items after 1 hour", \.clipboardAutoDelete)
         addNote("Pinned items are always kept.")
 

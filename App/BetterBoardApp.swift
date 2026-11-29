@@ -129,8 +129,8 @@ struct GifSetupView: View {
     @State private var checking = false
     @Environment(\.openURL) private var openURL
 
-    /// Must match ClipboardStore.giphyKeyPrefix in the keyboard.
-    private let handoffPrefix = "BetterBoard-Giphy-Key:"
+    /// Must match ClipboardStore.giphyKeyType in the keyboard.
+    private let handoffType = "com.leisurp.betterboard.giphy-key"
 
     var body: some View {
         Form {
@@ -211,7 +211,10 @@ struct GifSetupView: View {
                     status = "Couldn't reach Giphy. Check your internet connection and try again."
                 } else if code == 200 {
                     savedKey = trimmed
-                    UIPasteboard.general.string = handoffPrefix + trimmed
+                    UIPasteboard.general.setItems([[handoffType: Data(trimmed.utf8)]], options: [
+                        .localOnly: true,
+                        .expirationDate: Date().addingTimeInterval(600),
+                    ])
                     status = "✅ Key works and has been sent. Now open BetterBoard in any app and tap GIF."
                 } else {
                     status = "Giphy didn't accept that key (error \(code)). Copy it again from the Giphy site."
@@ -239,9 +242,17 @@ struct ClipboardSetupView: View {
             FullAccessSection()
 
             Section("Step 2: Use it") {
-                step(1, "Tap the **clipboard** button at the top left of the keyboard.")
-                step(2, "Tap an item to paste it. Swipe left to delete, or tap the pin to keep it.")
-                step(3, "If iOS asks **Allow Paste?**, choose **Allow**. You can stop it asking in **Settings › Apps › BetterBoard › Paste from Other Apps**.")
+                step(1, "After you copy something, a **Paste** button appears at the top left of the keyboard. Tap it to paste.")
+                step(2, "Tap the **clipboard** button in the keyboard's toolbar for everything you've pasted. Tap an item to paste it again, swipe left to delete, or tap the pin to keep it.")
+            }
+
+            Section {
+                step(1, "Open **Settings › Apps › BetterBoard › Paste from Other Apps** and choose **Allow**.")
+                step(2, "In the keyboard's settings ⚙, turn on **Save everything I copy automatically**.")
+            } header: {
+                Text("Optional: save everything you copy")
+            } footer: {
+                Text("By default BetterBoard only reads what you copied when you tap Paste, so iOS never interrupts with \"Allow Paste?\". With these two steps, everything you copy is saved to the history straight away instead.")
             }
 
             Section("Privacy") {

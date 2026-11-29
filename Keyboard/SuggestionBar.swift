@@ -17,8 +17,15 @@ struct Suggestion: Equatable {
     var replaceCount: Int?
     /// Whether a space follows it.
     var addsSpace = true
-    /// Just-copied text offered for pasting.
+    /// Just-copied text offered for pasting. With no `text`, it hasn't been read yet
+    /// and shows as Apple's Paste button.
     var isPaste = false
+    /// Offered right after an autocorrection: swaps the corrected word for this one
+    /// and keeps the space or punctuation that followed it.
+    var replacesCorrection = false
+    /// What you originally typed, offered when you backspace onto a word that was
+    /// autocorrected earlier (Apple). Replaces it, and it won't be corrected again.
+    var restoresOriginal = false
 }
 
 protocol SuggestionBarDelegate: AnyObject {
@@ -30,6 +37,8 @@ protocol SuggestionBarDelegate: AnyObject {
     func suggestionBarDidTapEmoji(_ bar: SuggestionBar)
     /// Held a suggestion and chose Remove: stop suggesting it.
     func suggestionBar(_ bar: SuggestionBar, didRemove suggestion: Suggestion)
+    /// Tapped the Paste button.
+    func suggestionBar(_ bar: SuggestionBar, didPaste text: String)
 }
 
 /// The strip above the keys, laid out like Gboard: a round button on the left
@@ -63,6 +72,11 @@ final class SuggestionBar: UIView {
     private let cancelRemoveButton = UIButton(type: .system)
     private var removing: Suggestion?
     private var slots: [UIButton] = []
+    /// Apple's Paste button, in the left slot while there's an unread copy.
+    private var pasteButton: PasteButton?
+    private var showsPasteButton: Bool {
+        suggestions.first.flatMap { $0 }.map { $0.isPaste && $0.text.isEmpty } ?? false
+    }
     private var separators: [UIView] = []
     private var suggestions: [Suggestion?] = []
     /// Width of the round toolbar button on the left.
@@ -155,7 +169,9 @@ final class SuggestionBar: UIView {
     private func applySlotVisibility() {
         for (index, button) in slots.enumerated() {
             button.isHidden = isExpanded || index >= suggestions.count || suggestions[index] == nil
+                || (index == 0 && showsPasteButton)
         }
+        pasteButton?.isHidden = isExpanded || !showsPasteButton
         for (index, line) in separators.enumerated() {
             line.isHidden = isExpanded || index + 1 >= suggestions.count
                 || suggestions[index] == nil || suggestions[index + 1] == nil
@@ -236,6 +252,12 @@ final class SuggestionBar: UIView {
         removeLabel.frame = CGRect(x: 12, y: 0, width: bounds.width - 156, height: h)
         let start = 4 + expandWidth + 2
         let slotWidth = (bounds.width - start - 8) / 3
+        if let pasteButton {
+            let size = pasteButton.intrinsicContentSize
+            let width = min(size.width, slotWidth - 6), height = min(size.height, h - 6)
+            pasteButton.frame = CGRect(x: start + (slotWidth - width) / 2, y: (h - height) / 2,
+                                       width: width, height: height)
+        }
         for (index, button) in slots.enumerated() {
             button.frame = CGRect(x: start + CGFloat(index) * slotWidth, y: 0, width: slotWidth, height: h)
         }
@@ -255,6 +277,18 @@ final class SuggestionBar: UIView {
     }
 
     private func applyTheme() {
+        // Apple's Paste button can't change colour once made, so make a new one.
+        pasteButton?.removeFromSuperview()
+        let paste = PasteButton(foreground: theme.labelColor,
+                                background: theme.labelColor.withAlphaComponent(theme.isDark ? 0.16 : 0.08))
+        paste.onPaste = { [weak self] text in
+            guard let self else { return }
+            self.delegate?.suggestionBar(self, didPaste: text)
+        }
+        insertSubview(paste, belowSubview: removeStrip)
+        pasteButton = paste
+        applySlotVisibility()
+        setNeedsLayout()
         for button in [gearButton, clipboardButton, editButton, emojiButton] {
             button.tintColor = theme.labelColor.withAlphaComponent(0.75)
         }

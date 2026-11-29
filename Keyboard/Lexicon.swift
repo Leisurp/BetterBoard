@@ -71,6 +71,60 @@ enum Lexicon {
         .init(display: "needn't", count: 20_000, suggestOnly: false),
     ]
 
+    /// Texting shorthand, Australian slang and brands that aren't in Apple's dictionary.
+    /// Never auto-corrected.
+    static let informal: Set<String> = Set("""
+        lol lmao lmfao rofl omg omfg wtf wth btw idk idc imo imho tbh ngl brb gtg ttyl ily ilysm wyd wbu hbu
+        rn fyi asap diy rsvp eta faq atm nvm jk ikr smh tfw fomo yolo tldr dm dms pm irl afk gg ez pls plz thx
+        ty tysm np cya msg txt tmrw tmr tonite u ur r k kk yh ya yea yeh yep yup nah nope naw meh eh huh hmm mhm
+        mm ugh oof ooh ooo aww yay woo woohoo phew haha hahaha hahahaha hehe heh lolz gonna wanna gotta kinda sorta
+        dunno lemme gimme cuz coz cos tho thru til bf gf bff bday fam sus cringe bruh bro sis yeet vibe vibes
+        vibey lowkey highkey legit deets recos rec recs congrats prolly obvs def defs defo tots totes whatevs
+        arvo servo brekkie brekky bottlo maccas tradie tradies sparky chippy ute utes mozzie mozzies smoko sunnies
+        esky footy bogan bogans ta doona trackies sanga snag snags bikkie bikkies chook chooks dunny ripper
+        dinkum strewth galah drongo yobbo larrikin bloke sheila ambo ambos garbo postie firie firies muso
+        rego vego avo avos cuppa barra snaggers bathers togs budgie bluey crikey hooroo straya aussie aussies
+        app apps wifi emoji emojis selfie selfies podcast podcasts vlog vlogs blog blogs meme memes hashtag
+        screenshot screenshots login signup backend frontend api apis url urls repo repos config async json
+        html css sql ui ux ai gpt llm npm git linux ios vscode pdf pdfs gif gifs jpg png usb gps dvd dvds
+        crypto bitcoin nft vegan latte chai matcha ramen pho kimchi tofu hummus halloumi gnocchi risotto aperol
+        prosecco sriracha quinoa pilates cardio protein macros deadlift deadlifts squats reps creatine
+        afl nrl nfl nba nbl ufc mma bbl ipl nsw qld covid vax rona centrelink medicare
+        """.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+
+    /// Misspellings Apple's dictionary wrongly accepts.
+    static let misspellings: [String: String] = [
+        "seperate": "separate", "seperated": "separated", "seperating": "separating", "seperates": "separates",
+        "accomodation": "accommodation", "accomodate": "accommodate", "truely": "truly", "wether": "whether",
+        "alot": "a lot", "noone": "no one", "aswell": "as well", "infact": "in fact", "ofcourse": "of course",
+        "incase": "in case", "eachother": "each other", "atleast": "at least",
+    ]
+
+    /// Names and nationalities Apple's dictionary also accepts in lowercase.
+    private static let properNouns = """
+        japan china english french german dutch irish welsh scottish greek brazil jewish muslim buddha soviet
+        easter halloween thanksgiving august david daniel henry harry jimmy tony johnny tommy bobby jenny annie anna
+        melbourne brisbane perth adelaide canberra hobart darwin geelong cairns queensland tasmania bondi
+        wollongong parramatta toowoomba ballarat bendigo noosa uluru bunbury fremantle auckland zealand bali vietnam
+        thailand singapore indonesia malaysia philippines fiji dubai portugal ireland scotland wales vegas
+        joey josh jerry matt gordon greg molly kate alexander charlotte bruce nelson graham travis veronica miranda
+        phoebe jessie carmen teresa bruno daphne connie cameron becky joe taylor lewis hector manhattan broadway batman
+        """
+
+    /// Words that always have their own capitals.
+    static let casing: [String: String] = properNouns.split(whereSeparator: { $0.isWhitespace })
+        .reduce(into: brands) { $0[String($1)] = $1.prefix(1).uppercased() + $1.dropFirst() }
+
+    private static let brands: [String: String] = [
+        "iphone": "iPhone", "iphones": "iPhones", "ipad": "iPad", "ipads": "iPads", "ipod": "iPod",
+        "macbook": "MacBook", "imac": "iMac", "airpods": "AirPods", "facetime": "FaceTime", "imessage": "iMessage",
+        "icloud": "iCloud", "youtube": "YouTube", "whatsapp": "WhatsApp", "tiktok": "TikTok", "github": "GitHub",
+        "chatgpt": "ChatGPT", "paypal": "PayPal", "linkedin": "LinkedIn", "facebook": "Facebook",
+        "instagram": "Instagram", "netflix": "Netflix", "spotify": "Spotify", "google": "Google", "airbnb": "Airbnb",
+        "woolworths": "Woolworths", "bunnings": "Bunnings", "kmart": "Kmart", "tv": "TV", "tvs": "TVs", "usa": "USA", "cia": "CIA", "fbi": "FBI", "nasa": "NASA",
+        "nsw": "NSW", "javascript": "JavaScript", "android": "Android", "uber": "Uber",
+    ]
+
     /// Offensive words are never suggested or corrected *to* (Gboard's "Block offensive
     /// words"), but typing them yourself still works and they're never "corrected".
     static let blocked: Set<String> = [

@@ -4,6 +4,8 @@ protocol ClipboardPanelDelegate: AnyObject {
     func clipboardPanelClose(_ panel: ClipboardPanel)
     func clipboardPanelOpenSetup(_ panel: ClipboardPanel)
     func clipboardPanel(_ panel: ClipboardPanel, didPick text: String)
+    /// Pasted something new with the Paste button at the top.
+    func clipboardPanel(_ panel: ClipboardPanel, didPaste text: String)
 }
 
 /// Clipboard history shown in place of the keys. Tap to paste, swipe to delete,
@@ -16,6 +18,8 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
     private let setupButton = UIButton(type: .system)
     private let clearButton = UIButton(type: .system)
     private var rows: [ClipItem] = []
+    /// Apple's Paste button, at the top while there's an unread copy.
+    private let pasteButton = PasteButton(foreground: .label, background: .label.withAlphaComponent(0.1))
 
     init(store: ClipboardStore, isDark: Bool, hasFullAccess: Bool) {
         self.store = store
@@ -71,7 +75,12 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
             self.delegate?.clipboardPanelOpenSetup(self)
         }, for: .touchUpInside)
 
-        for view in [back, title, clearButton, table, messageLabel, setupButton] as [UIView] {
+        pasteButton.onPaste = { [weak self] text in
+            guard let self else { return }
+            self.delegate?.clipboardPanel(self, didPaste: text)
+        }
+
+        for view in [back, title, clearButton, table, messageLabel, setupButton, pasteButton] as [UIView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -85,6 +94,9 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
             clearButton.centerYAnchor.constraint(equalTo: back.centerYAnchor),
             clearButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
 
+            pasteButton.centerYAnchor.constraint(equalTo: back.centerYAnchor),
+            pasteButton.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 6),
+            pasteButton.heightAnchor.constraint(equalToConstant: 30),
             table.topAnchor.constraint(equalTo: back.bottomAnchor, constant: 4),
             table.leadingAnchor.constraint(equalTo: leadingAnchor),
             table.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -103,12 +115,14 @@ final class ClipboardPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         clearButton.isHidden = true
         messageLabel.isHidden = false
         setupButton.isHidden = false
+        pasteButton.isHidden = true
         messageLabel.text = "Clipboard history needs Full Access turned on. iOS only lets keyboards see what you've copied when it's on."
     }
 
     func reload() {
         rows = store.items.sorted { ($0.pinned ? 0 : 1, $1.date) < ($1.pinned ? 0 : 1, $0.date) }
         setupButton.isHidden = true
+        pasteButton.isHidden = !store.hasNewCopy()
         table.isHidden = rows.isEmpty
         clearButton.isHidden = !rows.contains { !$0.pinned }
         messageLabel.isHidden = !rows.isEmpty

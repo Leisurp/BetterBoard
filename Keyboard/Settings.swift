@@ -55,6 +55,7 @@ final class KeyboardSettings {
         static let pasteSuggestion = "pasteSuggestion"
         static let topRowNumbers = "topRowNumbers"
         static let clipboardAutoDelete = "clipboardAutoDelete"
+        static let clipboardAutoSave = "clipboardAutoSave"
     }
 
     private init() {
@@ -86,6 +87,7 @@ final class KeyboardSettings {
             Key.pasteSuggestion: true,
             Key.topRowNumbers: true,
             Key.clipboardAutoDelete: false,
+            Key.clipboardAutoSave: false,
         ])
     }
 
@@ -99,6 +101,14 @@ final class KeyboardSettings {
     var clipboardAutoDelete: Bool {
         get { defaults.bool(forKey: Key.clipboardAutoDelete) }
         set { defaults.set(newValue, forKey: Key.clipboardAutoDelete) }
+    }
+
+    /// Read everything you copy straight away (full history, text preview on the paste
+    /// button). Off: only read when you tap Paste, so iOS never asks "Allow Paste?"
+    /// out of the blue.
+    var clipboardAutoSave: Bool {
+        get { defaults.bool(forKey: Key.clipboardAutoSave) }
+        set { defaults.set(newValue, forKey: Key.clipboardAutoSave) }
     }
 
     /// Key click volume, 0...1.

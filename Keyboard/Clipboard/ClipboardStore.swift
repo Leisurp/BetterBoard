@@ -10,7 +10,9 @@ struct ClipItem: Codable, Equatable {
 /// Remembers text you copy (Gboard-style clipboard history).
 ///
 /// iOS only lets a keyboard look at the clipboard while it's on screen and has
-/// Full Access, so items are captured when the keyboard opens and while it's open.
+/// Full Access. Reading what was copied makes iOS ask "Allow Paste?" (unless you've
+/// chosen Allow in Settings), so by default the keyboard only notices *that*
+/// something was copied, which iOS allows silently, and reads it when you tap Paste.
 final class ClipboardStore {
     private(set) var items: [ClipItem] = []
     private var lastChangeCount: Int
@@ -19,8 +21,45 @@ final class ClipboardStore {
     private let changeKey = "clipboardChangeCount"
     private let maxUnpinned = 30
 
-    /// Prefix the BetterBoard app uses to hand the Giphy key to the keyboard.
+    /// Prefix the BetterBoard app once used to hand over the Giphy key as text.
     static let giphyKeyPrefix = "BetterBoard-Giphy-Key:"
+    /// How the BetterBoard app hands the Giphy key to the keyboard now (a private
+    /// type, so checking for it never makes iOS ask).
+    static let giphyKeyType = "com.leisurp.betterboard.giphy-key"
+    private static let privateTypes = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"]
+
+    /// The clipboard's change counter right now (reading it never makes iOS ask).
+    var currentChangeCount: Int { UIPasteboard.general.changeCount }
+
+    /// Something new was copied that hasn't been read yet. Only looks at the clipboard's
+    /// counter and labels, which iOS allows without asking.
+    func hasNewCopy() -> Bool {
+        let board = UIPasteboard.general
+        // The keyboard may have read it in another app since this copy was loaded.
+        lastChangeCount = defaults.integer(forKey: changeKey)
+        guard board.changeCount != lastChangeCount, board.hasStrings else { return false }
+        let types = board.types
+        return !types.contains(where: Self.privateTypes.contains) && !types.contains(Self.giphyKeyType)
+    }
+
+    /// Takes the Giphy key off the clipboard if the app just put it there.
+    func takeGiphyKey() -> String? {
+        let board = UIPasteboard.general
+        guard board.contains(pasteboardTypes: [Self.giphyKeyType]),
+              let data = board.data(forPasteboardType: Self.giphyKeyType),
+              let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        board.items = []
+        ignoreCurrentClipboard()
+        return key.isEmpty ? nil : key
+    }
+
+    /// Text you pasted with the Paste button: remember it like anything else copied.
+    func accept(_ text: String) {
+        ignoreCurrentClipboard()
+        guard !UIPasteboard.general.types.contains(where: Self.privateTypes.contains) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, text.count <= 5000, !text.hasPrefix(Self.giphyKeyPrefix) { add(text) }
+    }
 
     init() {
         lastChangeCount = defaults.integer(forKey: changeKey)
@@ -39,8 +78,7 @@ final class ClipboardStore {
         defaults.set(lastChangeCount, forKey: changeKey)
         guard board.hasStrings else { return (false, nil) }
         // Password managers mark copied passwords; never store those.
-        let types = board.types
-        if types.contains("org.nspasteboard.ConcealedType") || types.contains("org.nspasteboard.TransientType") {
+        if board.types.contains(where: Self.privateTypes.contains) {
             return (false, nil)
         }
         guard let text = board.string else { return (false, nil) }

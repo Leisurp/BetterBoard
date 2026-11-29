@@ -59,7 +59,7 @@ Free Apple ID limits: 7-day expiry, max 3 sideloaded apps, 10 App IDs/week
    clipboard.** The app puts data on the clipboard under private pasteboard
    types; the keyboard checks every second while on screen, saves it and
    clears the clipboard. Used for:
-   - the Giphy key (`BetterBoard-Giphy-Key:` text prefix)
+   - the Giphy key (`com.leisurp.betterboard.giphy-key`)
    - custom themes (`com.leisurp.betterboard.theme` + `.theme-image`)
    - shortcuts & personal info (`com.leisurp.betterboard.shortcuts`)
 5. **One custom `KeyboardView`** draws keys and handles raw touches
@@ -99,11 +99,20 @@ Free Apple ID limits: 7-day expiry, max 3 sideloaded apps, 10 App IDs/week
 
 ### Typing
 - **Autocorrect** (`Autocorrect.swift`, `WordModel.swift`): ranks words by
-  *where each key was touched* plus word frequency (~46k words), with Apple's
-  spell checker (`en_AU` → `en_GB`) for Australian spelling. Contractions
-  ("dont" → "don't") from `Lexicon.swift`. Context bonus from the previous word.
-- Backspace right after a correction reverts it and learns the word.
-  Contacts / text replacements (`UILexicon`) are never corrected.
+  *where each key was touched*, word frequency (~46k words), the previous word,
+  sound-alike spellings and Apple's own guesses (`UITextChecker`, `en_AU`).
+  - Splits joined words ("thankyou", "goodbmorning" → "good morning").
+  - Capitalises days, places, names and brands; fixes US spellings and
+    contractions ("dont" → "don't"). Lists are in `Lexicon.swift`.
+  - Leaves alone: dictionary words (unless the evidence is strong), slang,
+    likely names, emails, web addresses, hashtags, mid-word edits.
+- **Undoing a correction:** straight after one, the bar offers what you typed
+  (in quotes) and other candidates, keeping the space or "." that followed.
+  Backspace also undoes it, and so does backspacing to a word corrected earlier.
+  An undone word is learned and never auto-corrected again (until it's forgotten
+  in Learned & removed words). Contacts / text replacements are never corrected.
+- Punctuation after a picked suggestion replaces the automatic space; a space
+  typed after one is ignored.
 - **Next-word predictions** and multi-word **phrase suggestions**
   (`Predictor.swift`, `bigrams.txt`, `phrases.txt`).
 - **Emoji suggestions** for words ("cow" → 🐄).
@@ -117,8 +126,16 @@ Free Apple ID limits: 7-day expiry, max 3 sideloaded apps, 10 App IDs/week
 - **GIFs** (Giphy): trending, categories, search. A picked GIF is copied to
   the clipboard for pasting, as Gboard on iPhone does.
 - **Clipboard history:** up to 30 unpinned items plus pinned ones; skips
-  password-manager copies; optional delete after 1 hour. Just-copied text is
-  offered in the suggestion bar for 2 minutes.
+  password-manager copies; optional delete after 1 hour.
+  - By default the keyboard only *notices* a new copy (the clipboard's change
+    counter, which iOS allows silently) and shows a "📋 Paste" button. The text
+    is read only when you tap it, so iOS's "Allow Paste?" never pops up out of
+    the blue. What you paste this way goes into the history.
+  - "Save everything I copy automatically" (settings) reads every copy for a
+    full history and a text preview. Only sensible after choosing Allow in
+    Settings › Apps › BetterBoard › Paste from Other Apps.
+  - Apple's no-prompt paste button (`UIPasteControl`) draws blank and does
+    nothing inside a keyboard (iOS 27.2), so it's off (`PasteButton.useSystemButton`).
 - **Emoji panel** with categories, recents and keyword search.
 - **Edit panel:** arrows, word / line jumps, copy / cut / paste,
   delete, undo / redo.
@@ -210,6 +227,7 @@ BetterBoard/
     build_data.py                  words.txt + bigrams.txt
     build_phrases.py               phrases.txt
     build_emoji_list.py            emoji_list.txt
+    autocorrect-bench/             accuracy + speed test (run.sh); apple.swift runs macOS's autocorrect on the same cases
     get-ipa.ps1                    (Windows) download latest .ipa
 ```
 
@@ -218,4 +236,5 @@ BetterBoard/
 - More languages (English only now)
 - Proper landscape layout (currently scaled portrait)
 - Replace deprecated `contentEdgeInsets` in `SuggestionBar.swift`
-- Tests: none yet. Autocorrect and the text mirror would benefit most.
+- Context beyond one previous word (the next-word data keeps 6 options per word)
+- Tests for the text mirror (autocorrect has `scripts/autocorrect-bench`)

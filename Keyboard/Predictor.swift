@@ -144,6 +144,20 @@ final class Predictor {
         return (nextWords[key] ?? []).first { Self.lettersOnly($0.word) == target }?.count ?? 0
     }
 
+    /// How much likelier `next` is after `previous` than it is anywhere (log ratio, 0 = no
+    /// evidence). Only each word's top few followers are known, so never negative.
+    func association(previous: String, next: String, logProbability: Float) -> Float {
+        guard isReady, previous != Self.sentenceStart else { return 0 }
+        let list = nextWords[Self.lettersOnly(previous)] ?? []
+        let target = Self.lettersOnly(next)
+        guard let count = list.first(where: { Self.lettersOnly($0.word) == target })?.count else { return 0 }
+        // The listed followers are roughly 40% of everything that follows a word.
+        let total = 2.5 * Float(list.reduce(0) { $0 + $1.count })
+        let ratio = log(Float(count) / total) - logProbability
+        // Rarely seen pairs are weak evidence.
+        return max(0, min(5, ratio)) * min(1, Float(count) / 20)
+    }
+
     /// Emoji for a word ("cow" → 🐄 🐮), also matching simple plurals ("cows").
     func emoji(for word: String) -> [String] {
         guard isReady else { return [] }
